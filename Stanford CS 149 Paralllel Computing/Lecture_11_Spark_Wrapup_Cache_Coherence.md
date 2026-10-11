@@ -235,3 +235,115 @@ A shared variable `foo` at address X, with three processors (P1, P2, P3), each w
 - Cache coherence, SWMR invariant, data-value invariant
 - Snooping, bus serialization + broadcast
 - MSI protocol: Modified / Shared / Invalid; `PrRead`/`PrWrite`; `BusRd`/`BusRdX`/`BusWB`
+
+## Q & A
+---
+## *Q1: What is dirty bit or line in cache?*
+*Ans:* 
+A dirty bit in cache memory is a bit that tells whether a cache line has been modified after being loaded from main memory (RAM).
+
+### 1. What is a dirty bit?
+
+- Dirty bit = 0: The cache line has not been modified. Its data matches the corresponding data in RAM.
+- Dirty bit = 1: The cache line has been modified. Its data is different from the corresponding data in RAM.
+
+### 2. Example
+
+Suppose a variable `X = 10` is stored in RAM and copied into the cache.
+
+<img width="652" height="474" alt="image" src="https://github.com/user-attachments/assets/86589076-1844-4fc2-9a6c-1eb17af843a7" />
+
+
+### 3. What is a dirty line?
+
+A dirty line is a cache line whose dirty bit is set to 1, meaning its data has been modified and has not yet been written back to main memory.
+
+A cache line is a block of data stored in the cache, along with metadata such as its tag and status bits.
+
+### 4. Why is the dirty bit important?
+
+When the cache needs to replace a cache line, the dirty bit determines what happens:
+
+| Dirty bit | Action during replacement |
+| --- | --- |
+| `0` | The line can be discarded without writing it to RAM. |
+| `1` | The modified data must be written back to RAM before the line is discarded. |
+
+This is commonly used in a write-back cache, where changes are written to RAM only when necessary.
+
+### Remember for exams
+
+- Dirty bit: A status bit indicating whether a cache line has been modified.
+- Dirty line: A cache line containing modified data that has not yet been written back to main memory.
+- Clean line: A cache line whose data matches the corresponding data in main memory.
+---
+---
+## *Q2: what is set associativity and lookup in cache?*
+*Ans:*
+In cache memory, set associativity tells us how data is organized in the cache, while lookup is the process of checking whether the required data is present in the cache.
+
+### 1. What is set associativity?
+
+Set associativity is a cache organization technique in which the cache is divided into multiple sets, and each set contains a fixed number of cache lines (also called ways).
+
+For example, in a 2-way set-associative cache, each set contains 2 cache lines.
+
+### Example: 2-way set-associative cache
+
+<img width="645" height="276" alt="image" src="https://github.com/user-attachments/assets/3e45f41a-bcd5-4073-8365-8ea894f04394" />
+
+### Types of cache associativity
+
+- Direct-mapped cache (1-way): Each memory block can go into only one specific cache line.
+- 2-way set associative: Each memory block maps to one set but can occupy either of two lines in that set.
+- 4-way set associative: Each memory block maps to one set but can occupy any of four lines in that set.
+- Fully associative: A memory block can be stored in any cache line.
+
+Higher associativity generally reduces conflict misses, but it can require more complex hardware.
+
+### 2. What is cache lookup?
+
+Cache lookup is the process of searching the cache to determine whether the requested memory block is present.
+
+The CPU address is generally divided into three fields:
+
+<img width="650" height="94" alt="image" src="https://github.com/user-attachments/assets/c73cc6ef-464e-4ce7-9df9-7041b4e36da1" />
+
+### Steps in cache lookup
+
+1. The CPU generates a memory address.
+2. The set index selects the relevant cache set.
+3. The cache compares the address tag with the tags of the valid lines in that set.
+4. If a valid line has a matching tag, it is a cache hit.
+5. If no valid line matches, it is a cache miss, and the data must be fetched from a lower level of memory.
+
+In a 4-way set-associative cache, the four tags in the selected set can be checked in parallel.
+
+### 3. Example of cache lookup
+
+Suppose the CPU requests memory block 25, and the block maps to Set 1.
+
+| Set 1 cache line | Stored tag | Match? |
+| --- | --- | --- |
+| Way 0 | 7 | No |
+| Way 1 | 12 | No |
+| Way 2 | 25 | Yes |
+| Way 3 | 18 | No |
+
+The cache finds tag 25 in Way 2, so the result is a cache hit.
+
+If none of the tags matched, the result would be a cache miss.
+
+### 4. Difference between set associativity and lookup
+
+| Set associativity | Cache lookup |
+| --- | --- |
+| Describes how cache lines are organized. | Describes how the cache searches for data. |
+| Determines which lines a memory block can occupy. | Determines whether the requested block is present. |
+| Example: 2-way or 4-way. | Example: cache hit or cache miss. |
+
+Easy way to remember:
+
+- Set associativity = Where can the data be stored?
+- Cache lookup = Is the data already present?
+---
