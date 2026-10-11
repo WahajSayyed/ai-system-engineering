@@ -347,3 +347,103 @@ Easy way to remember:
 - Set associativity = Where can the data be stored?
 - Cache lookup = Is the data already present?
 ---
+---
+## *Q3: What is Cache Coherence Problem?*
+### What is the Cache Coherence Problem?
+
+The cache coherence problem occurs in a multiprocessor system when multiple CPUs or cores have their own caches, and the same memory location is stored in more than one cache. If one core modifies its copy, the other caches may contain outdated or inconsistent data.
+
+In simple words, cache coherence ensures that different caches do not use inconsistent copies of the same data.
+
+### 1. Example of the cache coherence problem
+
+Suppose two CPU cores have separate caches, and the variable `X = 10` is stored in RAM.
+
+<img width="644" height="599" alt="image" src="https://github.com/user-attachments/assets/8a24a5bd-3b05-4da7-86c7-e29d5ec3be1c" />
+
+This inconsistency is called the cache coherence problem.
+
+### 2. Why does the cache coherence problem occur?
+
+It occurs because:
+
+- Multiple CPU cores can cache the same memory location.
+- Each core may modify its own cached copy.
+- Changes made in one cache may not immediately be reflected in other caches or RAM.
+- Other cores may continue reading stale data.
+
+### 3. How is the cache coherence problem solved?
+
+Cache coherence protocols keep cached copies consistent.
+
+Two common protocols are:
+
+- MESI protocol: Each cache line has one of four states: Modified, Exclusive, Shared, or Invalid.
+- Snooping protocol: Caches monitor shared memory transactions to detect changes and update or invalidate their copies as needed.
+
+For example, if Core 1 modifies `X`, a coherence protocol can invalidate Core 2's old copy. When Core 2 accesses `X` again, it obtains the updated value.
+
+### 4. Short answer
+
+Cache coherence problem: It is the problem of maintaining consistency among multiple cached copies of the same memory location in a multiprocessor system. When one processor updates its cached copy, other processors may have outdated copies. Cache coherence protocols, such as MESI, solve this problem by updating or invalidating cached copies.
+
+Remember: Multiple caches + same data + inconsistent values = cache coherence problem.
+---
+---
+## *Q3. How is the cache coherence problem solved?*
+The cache coherence problem is solved using cache coherence protocols, which ensure that when one CPU core modifies shared data, other CPU cores do not continue using outdated copies.
+
+The two common approaches are snooping protocols and directory-based protocols.
+
+## 1. Snooping protocol
+
+In a snooping protocol, each cache monitors (or snoops on) shared memory transactions to detect when another CPU core changes a cache line.
+
+For example:
+
+1. CPU Core 1 and CPU Core 2 both have `X = 10` in their caches.
+2. Core 1 changes `X = 20`.
+3. The coherence protocol informs other caches about the change.
+4. Core 2's old copy is invalidated or updated.
+5. When Core 2 reads `X` again, it obtains the latest value.
+
+<img width="647" height="419" alt="image" src="https://github.com/user-attachments/assets/03d0c1bf-e6a7-4cc6-a212-3815313880f9" />
+
+### 2. Directory-based protocol
+
+In a directory-based protocol, a central or distributed directory keeps track of which caches hold copies of each memory block.
+
+When a core wants to modify shared data:
+
+- The directory identifies other caches holding that data.
+- It sends invalidation messages to those caches.
+- Once the required coherence actions are complete, the core can modify the data safely.
+
+This approach is useful in systems with many processors because it avoids requiring every cache to monitor all shared transactions.
+
+### 3. MESI protocol
+
+MESI is a widely used cache coherence protocol. Each cache line can have one of four states:
+
+| State | Meaning |
+| --- | --- |
+| M — Modified | The cache has changed the data; main memory may be outdated. |
+| E — Exclusive | Only this cache holds the line, and it matches main memory. |
+| S — Shared | Multiple caches may hold the line, and the copies are clean. |
+| I — Invalid | The cache line is not valid and must not be used as current data. |
+
+For example, if Core 1 wants to modify a shared cache line, the protocol can invalidate the copies held by other cores before granting exclusive write access.
+
+### 4. Short explanation
+
+The cache coherence problem is solved using cache coherence protocols such as MESI, implemented through snooping or directory-based mechanisms. These protocols maintain consistency between cached copies by invalidating outdated copies or updating them when another processor modifies shared data.
+
+### Key point: When one CPU core changes shared data, other cores must be prevented from using stale copies.
+
+---
+
+---
+## *Q5: What is Write-Back and Write-Through Cache?*
+---
+## *Q6: What is Write-Allocate and Write-No-Allocate Cache?*
+---
