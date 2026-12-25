@@ -18,7 +18,7 @@ In Chapter 2 you used `cuda.grid(1)` as a shortcut. Here we unpack exactly what
 it does, because understanding the raw variables is essential for debugging and
 for writing 2D/3D kernels correctly.
 
-CUDA provides six built-in read-only variables inside every kernel:
+CUDA provides four built-in read-only variables inside every kernel:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -81,7 +81,7 @@ Col index:  col = blockIdx.x * blockDim.x + threadIdx.x
 ```python
 @cuda.jit
 def kernel_2d(matrix):
-    row, col = cuda.grid(2)       # returns (row, col)
+    col, row = cuda.grid(2)       # returns (x, y) = (col, row): x comes FIRST
     if row < matrix.shape[0] and col < matrix.shape[1]:
         matrix[row, col] *= 2.0
 
@@ -102,17 +102,22 @@ kernel_2d[blocks, threads](matrix_dev)
 ```python
 @cuda.jit
 def kernel_3d(volume):
-    z, y, x = cuda.grid(3)
+    x, y, z = cuda.grid(3)        # returns (x, y, z), same order as blockIdx/threadIdx
     if z < volume.shape[0] and y < volume.shape[1] and x < volume.shape[2]:
         volume[z, y, x] *= 2.0
 
-threads = (8, 8, 8)               # 512 threads per block
+threads = (8, 8, 8)               # 512 threads per block, order is (x, y, z)
 blocks  = (
-    (D + 7) // 8,
-    (H + 7) // 8,
-    (W + 7) // 8
+    (W + 7) // 8,                 # x-dimension covers width
+    (H + 7) // 8,                 # y-dimension covers height
+    (D + 7) // 8                  # z-dimension covers depth
 )
+kernel_3d[blocks, threads](volume_dev)   # volume.shape == (D, H, W)
 ```
+
+Launch tuples and `cuda.grid` always use **(x, y, z)** order, while array shapes are
+written slowest-to-fastest, `(depth, height, width)`. Mixing the two up is the most
+common 2D/3D indexing bug.
 
 The 3D case is common in medical imaging (CT volumes), video processing (batch ×
 H × W), and 3D convolutions in deep learning.
@@ -120,7 +125,7 @@ H × W), and 3D convolutions in deep learning.
 ### The flat-index trick for 2D matrices in 1D kernels
 
 Sometimes you want to process a 2D matrix but launch a 1D kernel (simpler
-launch config, sometimes better occupancy). Convert between flat and 2D indices:
+launch config, no 2D block shape to choose). Convert between flat and 2D indices:
 
 ```python
 @cuda.jit
@@ -145,12 +150,12 @@ decision you make connects back to it.
 Per-thread  ──── Registers      (~1 cycle)    Fastest. Private to each thread.
                  Local memory   (~400 cycles) Register spill — avoid this.
 
-Per-block   ──── Shared memory  (~5 cycles)   Programmable L1 cache. Key to fast kernels.
+Per-block   ──── Shared memory  (~20–30 cycles) On-chip, programmer-managed. Key to fast kernels.
 
-Per-kernel  ──── Constant mem   (~5 cycles)   Read-only, broadcast to all threads.
+Per-kernel  ──── Constant mem   (cached)      Read-only; fast when a warp reads one address.
                  Texture mem    (~varies)      Read-only, spatial locality cache.
 
-Global      ──── Global memory  (~400 cycles) Main VRAM. Where all your arrays live.
+Global      ──── Global memory  (~400–800 cycles) Main VRAM. Where all your arrays live.
 
 Off-chip    ──── Host (CPU RAM) (~ms)         Needs explicit cudaMemcpy.
 ```
@@ -193,10 +198,12 @@ If Nsight shows high "local memory" usage, your kernel has a spill problem.
 Shared memory is the most important memory space you'll program explicitly.
 It is:
 
-- On-chip (inside the SM) — ~5 cycle access latency
+- On-chip (inside the SM) — ~20–30 cycle access latency (roughly 10× lower than global memory)
 - Shared between **all threads in the same block** — enables communication
 - Programmer-controlled — you decide what goes in it
-- Limited: 48–228 KB per SM depending on GPU (you configure the split with `cudaFuncSetAttribute`)
+- Limited, and the limit depends on the GPU: about 64 KB per SM on a Turing T4, up to 100 KB on
+  RTX 30-series, 164 KB on A100, 228 KB on H100. It shares physical SRAM with the L1 cache; a block
+  may use 48 KB by default and opts in to more with `cudaFuncSetAttribute`
 
 Declare it with `__shared__` in CUDA C, or `cuda.shared.array` in Numba:
 
@@ -244,8 +251,8 @@ race conditions where some threads read shared memory before others have written
 ### Constant memory
 
 64 KB of read-only memory cached aggressively. Perfect for values that every
-thread reads identically (filter coefficients, lookup tables, model weights during
-inference):
+thread reads identically (filter coefficients, small lookup tables, scalar
+parameters):
 
 ```c
 __constant__ float filter[64];     // declared at file scope
@@ -255,8 +262,9 @@ cudaMemcpyToSymbol(filter, host_filter, 64 * sizeof(float));
 ```
 
 When all threads in a warp read the same constant memory address simultaneously,
-it costs essentially one cycle (broadcast). If threads read different addresses,
-it serializes — so constant memory works best for uniform reads.
+it is served as a single broadcast. If threads read different addresses,
+the reads serialize (one pass per distinct address) — so constant memory works best
+for uniform reads.
 
 ### Global memory
 
@@ -273,8 +281,8 @@ A **stencil** computation updates each element based on its neighbors.
 The 1D version: `out[i] = (in[i-1] + in[i] + in[i+1]) / 3.0`.
 
 This is a great example for shared memory because each input element is read by
-**up to three threads** — without shared memory, each read hits slow global memory
-three times. With shared memory, each element is loaded from global memory once
+**up to three threads** — without shared memory, each element is requested from global memory
+three times (caches soften this, but the requests still happen). With shared memory, each element is loaded from global memory once
 and read from fast shared memory up to three times.
 
 ```python
@@ -316,7 +324,7 @@ def stencil_shared(inp, out):
         out[i] = (tile[tid] + tile[tid + 1] + tile[tid + 2]) / 3.0
 
 
-# Run both and compare timing
+# Run both and compare timing (warm up first: Numba compiles on the first launch)
 N   = 10_000_000
 inp = np.random.rand(N).astype(np.float32)
 out = np.zeros(N, dtype=np.float32)
@@ -326,33 +334,36 @@ out_dev = cuda.device_array(N, dtype=np.float32)
 
 blocks = (N + BLOCK - 1) // BLOCK
 
-# Time naive
-start = cuda.event(); end = cuda.event()
-start.record()
-stencil_naive[blocks, BLOCK](inp_dev, out_dev)
-end.record(); end.synchronize()
-t_naive = cuda.event_elapsed_time(start, end)
+def time_kernel(kernel, reps=20):
+    kernel[blocks, BLOCK](inp_dev, out_dev)      # warm-up: triggers JIT compilation
+    cuda.synchronize()
+    start, end = cuda.event(), cuda.event()
+    start.record()
+    for _ in range(reps):
+        kernel[blocks, BLOCK](inp_dev, out_dev)
+    end.record(); end.synchronize()
+    return cuda.event_elapsed_time(start, end) / reps   # ms per launch
 
-# Time shared
-start.record()
-stencil_shared[blocks, BLOCK](inp_dev, out_dev)
-end.record(); end.synchronize()
-t_shared = cuda.event_elapsed_time(start, end)
+t_naive  = time_kernel(stencil_naive)
+t_shared = time_kernel(stencil_shared)
 
 print(f"Naive:  {t_naive:.2f} ms")
 print(f"Shared: {t_shared:.2f} ms")
 print(f"Speedup: {t_naive/t_shared:.2f}x")
 ```
 
-On a T4, you typically see 1.5–2.5× speedup. The gain grows with arithmetic
-intensity — in Chapter 5 you'll see 5–10× on matrix multiplication.
+Don't expect a miracle here. Modern GPUs cache global reads in L1/L2, so the three
+overlapping reads of a 1D stencil are often already cheap: depending on the GPU and N,
+you may see anywhere from roughly no gain to a modest one — measure it yourself. Shared
+memory pays off most when data is reused many times, as in tiled matrix multiplication
+(Chapter 5), where the gain is typically several-fold.
 
 ---
 
 ## 3.4 Global memory access patterns — coalescing preview
 
 Even though coalescing is covered deeply in Chapter 6, you need to know one rule
-now or your Chapter exercises will have mystery slowdowns.
+now or your exercises will have mystery slowdowns.
 
 **The rule:** threads in the same warp should access consecutive memory addresses.
 
@@ -402,8 +413,9 @@ Default: global memory
 
 Shared memory is organized into 32 **banks** (one per warp lane). When all
 threads in a warp access elements from different banks, all accesses happen in
-parallel — one clock cycle. When two or more threads access the same bank, the
-accesses serialize — this is a **bank conflict**.
+parallel — one clock cycle. When two or more threads access *different addresses in the same bank*, the
+accesses serialize — this is a **bank conflict**. (If they read the *same address*,
+it is a broadcast, not a conflict.)
 
 ```
 32 shared memory banks:   Bank 0  Bank 1  Bank 2 ...  Bank 31
@@ -444,9 +456,9 @@ knowing they exist explains occasional mysterious slowdowns.
 ├─────────────────┼──────────┼───────────┼─────────────┼────────────────────────┤
 │ Register        │ 1 cy     │ ~255/thd  │ Per thread  │ (automatic)            │
 │ Local           │ ~400 cy  │ 512 KB    │ Per thread  │ (compiler spill)       │
-│ Shared          │ ~5 cy    │ 48–228 KB │ Per block   │ __shared__ float x[]   │
-│ Constant        │ ~5 cy*   │ 64 KB     │ All threads │ __constant__ float x[] │
-│ Texture         │ varies   │ varies    │ All threads │ texture<float> t       │
+│ Shared          │ ~25 cy   │ 48–228 KB │ Per block   │ __shared__ float x[]   │
+│ Constant        │ cached*  │ 64 KB     │ All threads │ __constant__ float x[] │
+│ Texture         │ varies   │ varies    │ All threads │ cudaTextureObject_t    │
 │ Global          │ ~400 cy  │ GBs       │ All threads │ float* (passed in)     │
 │ Host (CPU RAM)  │ ~ms      │ GBs       │ CPU only    │ (malloc / numpy)       │
 └─────────────────┴──────────┴───────────┴─────────────┴────────────────────────┘
@@ -465,7 +477,7 @@ blocks  = (3, 2)     # gridDim.x=3, gridDim.y=2
 threads = (4, 4)     # blockDim.x=4, blockDim.y=4
 ```
 
-For the thread with `blockIdx = (1, 1)` and `threadIdx = (2, 3)`:
+For the thread with `blockIdx = (x=1, y=1)` and `threadIdx = (x=2, y=3)`:
 
 a) What is `row` (the global y-index)?
 b) What is `col` (the global x-index)?
@@ -499,6 +511,14 @@ def matrix_copy_tiled(src, dst):
         dst[row, col] = tile[cuda.threadIdx.y, cuda.threadIdx.x]
 ```
 
+Launch it with a `(TILE, TILE)` block and a grid that covers the matrix:
+
+```python
+threads = (TILE, TILE)
+blocks  = ((cols + TILE - 1) // TILE, (rows + TILE - 1) // TILE)
+matrix_copy_tiled[blocks, threads](src_dev, dst_dev)
+```
+
 Run this for a `(4096, 4096)` float32 matrix.
 
 Then implement a naive version that copies directly without shared memory.
@@ -511,7 +531,7 @@ Implement a kernel that applies a 256-element lookup table (LUT) to an array of
 uint8 values (pixel intensities, for example). Put the LUT in constant memory.
 
 ```c
-// CUDA C version (embed with cp.RawKernel)
+// CUDA C version (embed with cp.RawModule)
 __constant__ float lut[256];
 
 __global__ void apply_lut(const unsigned char* inp, float* out, int n) {
@@ -522,14 +542,21 @@ __global__ void apply_lut(const unsigned char* inp, float* out, int n) {
 ```
 
 ```python
-# Host side — load the LUT into constant memory before kernel launch
-# (with cp.RawKernel you pass constants via a separate cudaMemcpyToSymbol call,
-#  or pass the lut array as a kernel argument for simplicity in Python)
+# Host side — CuPy: compile with RawModule, then copy into the __constant__ symbol
+import cupy as cp
+module  = cp.RawModule(code=cuda_source)          # cuda_source holds the C code above
+lut_ptr = module.get_global("lut")                # device pointer to the constant symbol
+lut_host = np.arange(256, dtype=np.float32) / 255.0
+cp.cuda.runtime.memcpy(lut_ptr.ptr, lut_host.ctypes.data, lut_host.nbytes,
+                       cp.cuda.runtime.memcpyHostToDevice)
+kernel = module.get_function("apply_lut")
+# (Numba alternative: cuda.const.array_like(lut_host) inside the kernel)
 ```
 
 For the Python-friendly version, pass the LUT as a regular `const float*`
 argument and measure: does moving it to a `__constant__` array change performance?
-Explain the result in terms of how the warp accesses the LUT.
+Explain the result in terms of how the warp accesses the LUT. (Hint: the LUT index is
+the pixel value — is that the same address for every thread in a warp?)
 
 ### Exercise 4 — Spot the race condition
 
@@ -553,7 +580,9 @@ def buggy_prefix(arr):
 ```
 
 Fix it with a single added line. Then explain: would the fix be sufficient for a
-correct prefix sum, or does the algorithm itself need more passes?
+correct prefix sum, or does the algorithm itself need more passes? (Hint: even with the
+barrier added, `tile[tid] += tile[tid - 1]` reads a neighbour that another thread may be
+updating in that same step.)
 
 ### Exercise 5 — Memory space diagnosis
 
@@ -580,7 +609,7 @@ d) An 8 GB dataset of float32 values that a kernel processes one element at
 | Thread index (1D) | `i = blockIdx.x * blockDim.x + threadIdx.x` |
 | Thread index (2D) | `row = blockIdx.y * blockDim.y + threadIdx.y`, same for col with x |
 | Bounds guard | Always check against array shape — launched threads > array size is normal |
-| Shared memory | On-chip, per-block, ~5 cycle latency — the key to fast kernels |
+| Shared memory | On-chip, per-block, ~20–30 cycle latency — the key to fast kernels |
 | `__syncthreads()` | Required barrier after writing shared memory before reading it |
 | Global memory | Slow (~400 cycles) — minimize reads, coalesce access patterns |
 | Constant memory | Fast for broadcast reads — ideal for filter kernels and LUTs |
